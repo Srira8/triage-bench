@@ -1,8 +1,9 @@
 # triage-bench
 
-A minimal benchmark comparing a zero-shot LLM classifier with a locally trained
-embedding + logistic regression classifier on the
-[Banking77](https://huggingface.co/datasets/PolyAI/banking77) intent-classification task.
+A benchmark comparing three approaches to intent classification on the
+[Banking77](https://huggingface.co/datasets/PolyAI/banking77) dataset:
+a zero-shot LLM (Claude), a zero-shot LLM via a decisions API (Gemini),
+and a locally trained embedding + logistic regression model.
 
 ---
 
@@ -10,14 +11,22 @@ embedding + logistic regression classifier on the
 
 Banking77 contains customer-support messages labelled with one of 77 fine-grained
 banking intents (e.g. `card_arrival`, `exchange_via_app`, `top_up_by_bank_transfer_charge`).
-This project evaluates two approaches on a stratified 300-example held-out test set sampled
+This project evaluates three approaches on a stratified 300-example held-out test set sampled
 from the Banking77 test split:
 
-- **Zero-shot LLM** — `claude-sonnet-4-6` is shown all 77 label names in the system prompt
-  and asked to return `{"label": "...", "confidence": 0–1}` with no labelled examples.
+- **Zero-shot LLM (Claude)** — `claude-sonnet-4-6` is shown all 77 label names in the system
+  prompt and asked to return `{"label": "...", "confidence": 0–1}` with no labelled examples.
+  Confidence is **self-reported** by the model in its text output.
+
+- **Decisions API (Gemini)** — `gemini-decision-2` via Google's Decisions API with a single
+  `choice` question whose 77 options are the label names. No labelled examples needed.
+  Confidence is the **API's output probability** for the predicted class, not a verbalised
+  number.
+
 - **Embedding + LogisticRegression** — `all-MiniLM-L6-v2` sentence embeddings fed into a
-  scikit-learn `LogisticRegression` trained on 8,002 examples (80% of the Banking77 train
-  split), with temperature calibration fitted on the remaining 2,001 validation examples.
+  scikit-learn `LogisticRegression` **trained on 8,002 labelled examples** (80% of the
+  Banking77 train split), with temperature calibration fitted on the remaining 2,001
+  validation examples.
 
 The goal is to surface the accuracy, calibration, and cost trade-offs so an engineering team
 can make an informed decision about which approach to deploy for a customer-support router.
@@ -26,64 +35,70 @@ can make an informed decision about which approach to deploy for a customer-supp
 
 ## Reproducing the results
 
-**Requirements:** Python ≥ 3.10, [uv](https://github.com/astral-sh/uv).
+**Requirements:** Python ≥ 3.11, [uv](https://github.com/astral-sh/uv).
 
 ```bash
-# 1. Create venv and install all dependencies
+# 1. Create venv and install all dependencies (including google-genai>=3.2)
 make setup
 
 # 2. Download Banking77, sample 300 stratified test examples, save data/test.jsonl
 #    (~30 s; requires a HuggingFace internet connection)
 make run
 
-# 3. Run the LLM classifier
+# 3. Run the Claude classifier
 #    (~5 min for 300 API calls; ~$0.72 at claude-sonnet-4-6 rates)
 ANTHROPIC_API_KEY=<your-key> make run-llm
 
-# 4. Run the embedding + LR classifier (raw + temperature-calibrated outputs)
+# 4. Run the Gemini Decisions API classifier
+#    (~5 min for 300 API calls; ~$0.04 at gemini-decision-2 rates)
+GEMINI_API_KEY=<your-key> make run-decision
+
+# 5. Run the embedding + LR classifier (raw + temperature-calibrated outputs)
 #    (~30 s on CPU; $0.00)
 make run-embed
 
-# 5. Compute all metrics, write results/summary.md and results/reliability.png
+# 6. Compute all metrics, write results/summary.md and results/reliability.png
 make evaluate
 
-# 6. Run unit tests
+# 7. Run unit tests
 make test
 ```
 
-The LLM model can be overridden with `ANTHROPIC_MODEL=<model-id>`.
+The Claude model can be overridden with `ANTHROPIC_MODEL=<model-id>`.
+The Gemini model can be overridden with `GEMINI_MODEL=<model-id>`.
 Results are written to `results/`.
 
 ---
 
 ## Results
 
-> **Latency note for `embed_logreg`:** `latency_s` is the *amortised* per-example time
-> from a single batched inference over all 300 test examples (sentence embedding + logistic
-> regression forward pass), divided by 300. It **does** include the sentence-embedding step.
-> It is **not** representative of single-example serving latency; a real production endpoint
-> would incur higher per-request overhead depending on batching strategy and hardware.
+> All numbers in this section come from `results/summary.md`, which is written by
+> `make evaluate`. Run `make evaluate` to regenerate them from the saved result files
+> without making any API calls.
 
-<!-- table copied from results/summary.md, which is written by make evaluate -->
+<!-- table copied from results/summary.md -->
 
-| Metric | llm_text (claude-sonnet-4-6) | embed_logreg (MiniLM+LR, raw) | embed_logreg (MiniLM+LR, T=0.475) |
-| --- | --- | --- | --- |
-| N examples | 300 | 300 | 300 |
-| Accuracy (95% CI) | 81.7% [77.0%–86.0%] | 90.3% [87.0%–93.7%] | 90.3% [87.0%–93.7%] |
-| Macro-F1 | 0.8073 | 0.8984 | 0.8984 |
-| ECE (10 bins) | 0.0376 | 0.2935 | 0.0371 |
-| AUROC (correctness) | 0.7539 | 0.9062 | 0.9219 |
-| Acc @ 80% coverage | 88.3% | 96.7% | 98.3% |
-| Mean conf — correct | 0.872 | 0.643 | 0.927 |
-| Mean conf — wrong | 0.728 | 0.304 | 0.599 |
-| Cost per 1k | $2.4086 | $0.00 | $0.00 |
-| Latency p50 | 0.821s | 0.001s | 0.001s |
-| Latency p95 | 1.350s | 0.001s | 0.001s |
+| Metric | llm_text (claude-sonnet-4-6) | embed_logreg (MiniLM+LR, raw) | embed_logreg (MiniLM+LR, T=0.475) | decision_model (gemini-decision-2) |
+| --- | --- | --- | --- | --- |
+| N examples | 300 | 300 | 300 | 300 |
+| Accuracy (95% CI) | 81.7% [77.0%–86.0%] | 90.3% [87.0%–93.7%] | 90.3% [87.0%–93.7%] | 81.0% [76.7%–85.3%] |
+| Macro-F1 | 0.8073 | 0.8984 | 0.8984 | 0.8028 |
+| ECE (10 bins) | 0.0376 | 0.2935 | 0.0371 | 0.0525 |
+| AUROC (correctness) | 0.7539 | 0.9062 | 0.9219 | 0.8985 |
+| Acc @ 80% coverage | 87.8% | 96.7% | 98.3% | 92.1% |
+| Mean conf — correct | 0.872 | 0.643 | 0.927 | 0.913 |
+| Mean conf — wrong | 0.728 | 0.304 | 0.599 | 0.647 |
+| Cost per 1k | $2.4086 | $0.00 | $0.00 | $0.1336 |
+| Latency p50 | 0.820s | 0.001s† | 0.001s† | 0.495s |
+| Latency p95 | 1.345s | 0.001s† | 0.001s† | 0.766s |
+| Latency max | 4.872s | 0.001s | 0.001s | 85.767s |
+| Calls > 10s | 0 | 0 | 0 | 5 |
 
-> 95% bootstrap CIs for **llm_text (claude-sonnet-4-6)** and **embed_logreg (MiniLM+LR, T=0.475)** do **not** overlap — gap is statistically significant.
+† embed_logreg latency is batch-amortised (batch total ÷ 300); p50/p95 are not
+meaningful per-query figures — see Caveats.
 
-**Reliability diagram** (bin accuracy vs mean confidence; diagonal = perfect calibration;
-bar chart shows the confidence distribution per bin):
+**Reliability diagram** — all four classifiers (bin accuracy vs mean confidence; diagonal =
+perfect calibration; bar chart shows the confidence distribution per bin):
 
 ![Reliability diagram](results/reliability.png)
 
@@ -91,72 +106,136 @@ bar chart shows the confidence distribution per bin):
 
 ## Findings
 
-- **The trained classifier beats the zero-shot LLM by 8.6 percentage points** (90.3% vs
-  81.7%; non-overlapping 95% bootstrap CIs). It costs $0.00 per 1k examples vs $2.41 and
-  has an amortised batch latency of 0.001 s p50 vs 0.821 s p50 for the LLM — though the
-  embed latency figure reflects batched inference only and should not be taken as a
-  single-request serving guarantee.
+### Claude vs Gemini: statistically indistinguishable accuracy, but different confidence quality
 
-- **Temperature scaling (T = 0.475) corrects the raw classifier's underconfidence.**
-  The raw LR's ECE is 0.2935 — it spreads probability too flatly across 77 classes.
-  Scaling with T < 1 sharpens the distribution; ECE drops to 0.0371, comparable to the LLM's
-  0.0376. Accuracy is unchanged (temperature never alters the argmax).
+Claude (81.7%) and Gemini (81.0%) have **statistically indistinguishable accuracy** on this
+test set. McNemar's test gives b = 13, c = 11, z = 0.20, p = 0.8383; the paired-bootstrap
+95% CI on the accuracy difference is +0.7% [−2.7%, +4.0%]. Neither is reliably better.
 
-- **The LLM's confidence is calibrated on average but is a weaker signal for auto-routing.**
-  Its AUROC for predicting correctness is 0.754 vs 0.922 for the calibrated local model,
-  and its accuracy at 80% coverage is 88.3% vs 98.3%. Routing only the most-confident
-  LLM predictions to automation while escalating the rest would leave a substantial fraction
-  of wrong answers in the auto-routed set; treat LLM confidence scores with care in
-  threshold-based routing.
+Their confidence signals tell a different story. Gemini's AUROC of 0.8985 — the ability
+to rank correct answers above incorrect ones by confidence — is substantially better than
+Claude's 0.7539 (Δ = −0.1446, 95% CI [−0.2221, −0.0707], significant). Similarly, Gemini's
+accuracy at 80% coverage is 92.1% vs Claude's 87.8% (Δ = −4.2%, 95% CI [−7.2%, −0.9%],
+significant). When you filter to the most confident predictions, Gemini's scores do a
+meaningfully better job of separating good answers from bad ones.
+
+Part of this difference may reflect the nature of each confidence score. **Claude's
+confidence is self-reported**: the model verbalises a number about its own output with no
+calibration objective. **Gemini's confidence is an output probability** from the Decisions
+API; Google's documentation states that gemini-decision-2 is trained to produce calibrated
+decision scores. Both scores can be evaluated on ECE and AUROC — which we do throughout —
+but they are produced by different mechanisms. **Claude's ECE of 0.0376 is slightly lower
+than Gemini's 0.0525**, meaning Claude's stated confidence is closer on average to its
+actual accuracy; it is Gemini that wins on discrimination (AUROC) rather than on average
+calibration (ECE).
+
+### Cost
+
+Claude costs $2.41 per 1k calls vs Gemini's $0.13 — an **18.0× difference** (total run costs:
+$0.7226 vs $0.0401 for 300 calls). Gemini's Decisions API actually sends **more** input
+tokens per call (~1,337 vs Claude's ~695); the saving comes entirely from the lower price per
+token ($0.10/MTok vs $3.00/MTok), plus Gemini generates zero output tokens while Claude
+averages ~22 at $15.00/MTok. Note: Claude `input_tokens` includes cached tokens;
+`cache_creation_input_tokens` and `cache_read_input_tokens` were not saved, so the
+flat-rate formula is used. It matches the observed run cost of $0.72.
+
+### Gemini latency tail
+
+Gemini's median latency is fast (p50 = 0.495s, p95 = 0.766s), but **5 of 300 calls took
+over 10 seconds** (max 85.8s). All five had `retried = false`, meaning our code's retry
+logic (which triggers only on 429 errors) did not activate. We cannot rule out retries
+inside the SDK or at the network layer. Claude has no calls over 10s (max 4.9s).
+Plan for occasional multi-second stalls if Gemini is in a latency-sensitive path.
+
+### The trained classifier outperforms both zero-shot approaches
+
+The calibrated embedding + LR classifier achieves 90.3% accuracy, AUROC 0.9219, and Acc@80
+98.3%. It costs $0.00 per call and has a batch latency under 1 ms per example. The accuracy
+gap over both LLMs is about 8.6–9.3 percentage points and the 95% bootstrap CIs do not
+overlap. Its ECE of 0.0371 is essentially tied with Claude's 0.0376. The accuracy gap
+reflects the value of labelled training data: **the embedding classifier used 8,002 labelled
+examples; both LLMs used zero**.
+
+### Temperature scaling
+
+The raw LogisticRegression produces probability distributions that are too flat across 77
+classes (ECE = 0.2935). Temperature scaling with T = 0.475 — fitted on a 2,001-example
+validation set carved from the train split, **never touching the test set** — sharpens the
+distribution and reduces ECE to 0.0371, comparable to Claude's 0.0376. Accuracy is
+unchanged, since temperature never alters the argmax.
 
 ---
 
 ## Caveats
 
 - **This is not a like-for-like comparison.** The trained model uses 8,002 labelled
-  examples; the LLM uses none. The gap measures the value of labelled data, not intrinsic
-  model quality.
+  examples; the two LLMs use none. The accuracy gap measures the value of labelled data,
+  not intrinsic model quality.
 
-- **Limited evaluation scope.** Single dataset (Banking77), single prompt template, no
-  few-shot examples, 300 test examples drawn from one stratified sample with a fixed seed.
-  Results may not generalise to other intent taxonomies, languages, or prompt designs.
+- **The two LLM confidence scores are produced by different mechanisms.** Claude's
+  confidence is verbalised — the model asserts a number about its own output. Gemini's is
+  an output probability from the Decisions API. Both can be scored on ECE and AUROC, as we
+  do throughout, but results on one should not be generalised to predict behaviour on the
+  other.
+
+- **Prompt-cache token counts were not saved.** Claude uses `cache_control: ephemeral` on
+  the system prompt. The saved `input_tokens` field includes both cached and non-cached
+  tokens without a breakdown; `cache_creation_input_tokens` and `cache_read_input_tokens`
+  were not recorded. The flat-rate formula ($3.00/MTok input, $15.00/MTok output) matches
+  the observed run cost of $0.72.
+
+- **embed_logreg latency is a batch average, not per-query.** `latency_s` is computed as
+  batch inference time ÷ 300 for a single batched pass over all test examples. It includes
+  the sentence-embedding step but not the per-request overhead of a real serving endpoint.
+  Single-example serving latency would be higher depending on batching strategy and hardware.
+
+- **Gemini latency has a heavy tail.** 5 of 300 calls took over 10 seconds (max 85.8s),
+  with `retried = false` on all five. Our code's retry logic (triggered on 429 errors) did
+  not activate on these calls; retries inside the SDK or at the network layer cannot be
+  ruled out. The source of the delay cannot be determined from the saved data alone.
+
+- **Limited evaluation scope.** Single dataset (Banking77), single prompt template,
+  no few-shot examples, 300 test examples drawn from one stratified sample with a fixed
+  seed. Results may not generalise to other intent taxonomies, languages, or prompt designs.
 
 - **AUROC rests on a small failure set.** The calibrated local model is wrong on only 29
-  of 300 test examples; the AUROC of 0.9219 is computed over that thin negative class and
+  of 300 test examples; its AUROC of 0.9219 is computed over that thin negative class and
   could shift meaningfully with a different test sample.
 
 - **ECE is noisy at this scale.** Ten equal-width bins over 300 examples means some bins
-  hold very few predictions; small bin counts amplify ECE variance. Treat the ECE figures
-  as directional, not precise.
+  hold very few predictions; small bin counts amplify ECE variance. Treat ECE figures as
+  directional, not precise.
 
-- **Banking77 labels are inherently ambiguous in places.** The LLM's most common errors
-  reflect genuine label overlap: `get_physical_card → change_pin` (3×),
-  `topping_up_by_card → transfer_into_account` (3×),
-  `why_verify_identity → verify_my_identity` (2×). A human annotator might disagree with
-  the gold label on some of these.
-
-- **The two confidence scores are not the same kind of thing.** The LLM's confidence is
-  verbalised — the model asserts a number about its own output — while the local model's
-  confidence is a predicted class probability from a fitted softmax. They are computed by
-  different mechanisms and should not be compared directly as calibration quantities.
-
-- **The LLM prompt may understate LLM performance.** Label names alone were provided, with
-  no descriptions, definitions, or examples. With 77 near-overlapping intents, even a brief
-  description per label would likely reduce confusion errors; the accuracy gap reported here
-  is probably an upper bound on what the LLM approach would yield with a better prompt.
+- **Banking77 labels are inherently ambiguous in places.** The LLMs' most common
+  confusions reflect genuine label overlap. Claude's top errors: `get_physical_card →
+  change_pin` (3×), `topping_up_by_card → transfer_into_account` (3×),
+  `why_verify_identity → verify_my_identity` (2×). Gemini's: `why_verify_identity →
+  verify_my_identity` (3×), `beneficiary_not_allowed → failed_transfer` (3×),
+  `compromised_card → lost_or_stolen_card` (2×). A human annotator might disagree with the
+  gold label on some of these.
 
 ---
 
 ## When to use which
 
-Use the **embedding + LR (calibrated)** classifier for a throughput-sensitive or
-cost-sensitive production router where you have labelled training data: it is faster,
-free to run, and better at flagging its own likely errors (AUROC 0.922 vs 0.754; accuracy
-at 80% coverage 98.3% vs 88.3%); the two are about equally calibrated by ECE. Switch to
-the **LLM** for rapid prototyping, cold-start situations where no labelled data exists, or
-when you need to handle new intents without retraining — but set confidence thresholds
-conservatively, as its AUROC of 0.754 means it cannot reliably distinguish its own right
-answers from wrong ones.
+**Embedding + LR (calibrated)** — the default choice for a throughput-sensitive or
+cost-sensitive production router where you have labelled training data. It has the highest
+accuracy (90.3%), ECE essentially tied with Claude's (0.0371 vs 0.0376), and the best
+error-discrimination on this test set (AUROC 0.9219; Acc@80 98.3%). It costs $0.00 per
+call and has sub-millisecond amortised batch latency.
+
+**Gemini (decision_model)** — the stronger zero-shot option when labelled data is
+unavailable. Statistically identical accuracy to Claude (81.0% vs 81.7%, p = 0.84), but
+substantially better confidence discrimination (AUROC 0.8985 vs 0.7539; Acc@80 92.1% vs
+87.8%) at 18.0× lower cost ($0.13/1k vs $2.41/1k). The confidence scores are API
+probabilities rather than verbalised numbers; on this test set they are more reliable for
+threshold-based routing. According to Google's documentation, gemini-decision-2 is trained
+to produce calibrated decision scores. Plan for occasional latency spikes (5/300 calls > 10s).
+
+**Claude (llm_text)** — most useful for rapid prototyping or cold-start situations where
+no labelled data exists. Accuracy matches Gemini,
+but confidence scores are weaker for routing (AUROC 0.7539) and cost is 18.0× higher than
+Gemini. Set confidence thresholds conservatively.
 
 ---
 

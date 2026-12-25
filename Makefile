@@ -1,4 +1,4 @@
-.PHONY: setup test run run-llm run-llm-pilot run-embed evaluate
+.PHONY: setup test run run-llm run-llm-pilot run-embed run-decision evaluate
 
 setup:
 	uv venv
@@ -26,6 +26,11 @@ run-embed:
 		--input data/test.jsonl \
 		--output results/embed_logreg.jsonl \
 		--calibrated-output results/embed_logreg_calibrated.jsonl
+
+run-decision:
+	uv run python -m triage_bench.classifiers.decision_model \
+		--input data/test.jsonl \
+		--output results/decision_model.jsonl
 
 evaluate:
 	uv run python -m triage_bench.evaluate
